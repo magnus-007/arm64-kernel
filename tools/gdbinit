@@ -1,0 +1,30 @@
+# GDB setup for debugging the kernel under QEMU.
+#
+#   terminal 1:  make debug     (QEMU starts halted, GDB stub on :1234)
+#   terminal 2:  make gdb
+#
+# The ELF is passed on the command line by `make gdb`, so symbols are loaded.
+
+set architecture aarch64
+set pagination off
+set confirm off
+set print pretty on
+
+target remote localhost:1234
+
+# Stop at the first instruction and at the C entry point.
+break _start
+break kernel_main
+
+# `regs`: the system registers that matter most while bringing up the kernel.
+define regs
+  info registers pc sp x29 x30 cpsr
+  p/x $CurrentEL
+  p/x $SCTLR_EL1
+  p/x $VBAR_EL1
+end
+document regs
+Show pc/sp/fp/lr, CPSR and key EL1 system registers.
+end
+
+echo \nConnected. 'c' to run to _start, 'regs' to inspect state.\n

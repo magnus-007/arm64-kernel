@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Boot the kernel in QEMU and check its serial output.
+
+Each test case boots QEMU headless and waits for a list of expected lines,
+which must appear in order. A case fails if:
+  * QEMU prints a forbidden pattern (e.g. a kernel panic),
+  * QEMU exits before every expected line has appeared, or
+  * the timeout expires.
+
+The full serial output of each case is saved to build/test-<name>.log.
+Pass --qemu-log to also record QEMU's interrupt/guest-error trace.
+
+Standard library only; works with Python 3.9+.
+"""
+
+import argparse
+import os
+import selectors
+import subprocess
+import sys
+import time
+
+BANNER = "arm64-kernel v0.1"
+
+
+def boot_lines(entry_el):
+    """Lines every boot must print, in order."""
+    return [
+        BANNER,
+        "[boot] entered at EL%d, now running at EL1" % entry_el,
+        "[boot] CPU: Cortex-A72",
+        "[test] kprintf: -42 42 0xdeadbeef CAFE [    7] [7    ] [-0007] k ok %",
+        "[test] kprintf: -9000000000 fedcba9876543210 0x40080000",
+        '[test] ksnprintf: "truncate-me-123" len=17',
+        "[boot] milestone 1 OK",
+    ]
+
+
+CASES = [
+    {
+        "name": "boot-el1",
+        "machine": "virt",
+        "expect": boot_lines(1),
+    },
+    {
+        # virtualization=on starts the CPU at EL2; boot.S must drop to EL1.
+        "name": "boot-el2",
+        "machine": "virt,virtualization=on",
+        "expect": boot_lines(2),
+    },
+    {
+        # Four CPUs: the banner must still be printed exactly once.
+        "name": "boot-smp4",
+        "machine": "virt",
+        "extra": ["-smp", "4"],
+        "expect": boot_lines(1),
+        "expect_once": [BANNER],
+    },
+]
+
+# Any of these in the output fails the case immediately.
+FORBIDDEN = ["PANIC", "Unhandled exception"]
+
+
+def qemu_command(args, case):
+    cmd = [
+        args.qemu,
+        "-M", case["machine"],
+        "-cpu", "cortex-a72",
+        "-m", "128M",
+        "-nographic",
+        "-kernel", args.kernel,
+    ]
+    cmd += case.get("extra", [])
+    if args.qemu_log:
+        log = os.path.join(args.build_dir, "qemu-%s.log" % case["name"])
+        cmd += ["-d", "int,guest_errors", "-D", log]
+    return cmd
+
+
+def run_case(args, case):
+    """Run one case. Returns (passed, reason, output)."""
+    proc = subprocess.Popen(
+        qemu_command(args, case),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ)
+
+    expect = list(case["expect"])
+    output = ""
+    pending = ""        # bytes after the last newline, not yet a full line
+    deadline = time.monotonic() + args.timeout
+    result = None
+
+    try:
+        while result is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                result = (False, "timeout after %ss, still waiting for: %r"
+                          % (args.timeout, expect[0]))
+                break
+            if not sel.select(timeout=min(remaining, 0.2)):
+                continue
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                result = (False, "QEMU exited (code %s), still waiting for: %r"
+                          % (proc.wait(), expect[0]))
+                break
+            text = chunk.decode("utf-8", errors="replace").replace("\r", "")
+            output += text
+            pending += text
+
+            # Match complete lines only, so a line split across reads is
+            # never checked half-way through.
+            *lines, pending = pending.split("\n")
+            for line in lines:
+                for bad in FORBIDDEN:
+                    if bad in line:
+                        result = (False, "forbidden output: %r" % line)
+                if result is None and expect and expect[0] in line:
+                    expect.pop(0)
+                if result is None and not expect:
+                    # Give stray output (e.g. a duplicate banner from a
+                    # secondary CPU) a moment to show up before stopping.
+                    time.sleep(args.settle)
+                    output += read_available(proc)
+                    result = (True, "ok")
+                    break
+    finally:
+        proc.kill()
+        proc.wait()
+        sel.close()
+
+    passed, reason = result
+    if passed:
+        for line in case.get("expect_once", []):
+            count = output.count(line)
+            if count != 1:
+                passed, reason = False, "%r printed %d times" % (line, count)
+    return passed, reason, output
+
+
+def read_available(proc):
+    """Read whatever output is already buffered, without blocking."""
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ)
+    data = b""
+    while sel.select(timeout=0):
+        chunk = os.read(proc.stdout.fileno(), 4096)
+        if not chunk:
+            break
+        data += chunk
+    sel.close()
+    return data.decode("utf-8", errors="replace").replace("\r", "")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--kernel", default="build/kernel.elf")
+    parser.add_argument("--qemu", default="qemu-system-aarch64")
+    parser.add_argument("--build-dir", default="build")
+    parser.add_argument("--timeout", type=float, default=10.0,
+                        help="seconds per case (default 10)")
+    parser.add_argument("--settle", type=float, default=0.3,
+                        help="seconds to keep reading after the last match")
+    parser.add_argument("--qemu-log", action="store_true",
+                        help="record -d int,guest_errors to build/qemu-<case>.log")
+    parser.add_argument("cases", nargs="*", help="case names (default: all)")
+    args = parser.parse_args()
+
+    selected = [c for c in CASES if not args.cases or c["name"] in args.cases]
+    if not selected:
+        sys.exit("no matching test cases")
+
+    failures = 0
+    for case in selected:
+        start = time.monotonic()
+        passed, reason, output = run_case(args, case)
+        elapsed = time.monotonic() - start
+
+        log = os.path.join(args.build_dir, "test-%s.log" % case["name"])
+        with open(log, "w") as f:
+            f.write(output)
+
+        status = "PASS" if passed else "FAIL"
+        print("%s  %-12s %5.2fs  %s" % (status, case["name"], elapsed,
+                                         "" if passed else reason))
+        if not passed:
+            failures += 1
+            print("      serial output saved to %s; last lines:" % log)
+            for line in output.strip().splitlines()[-10:]:
+                print("      | " + line)
+
+    print("%d/%d passed" % (len(selected) - failures, len(selected)))
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()
