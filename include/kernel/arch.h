@@ -71,6 +71,17 @@ bool arch_as_translate(struct arch_as *as, uintptr_t va, unsigned need,
 void arch_as_switch(struct arch_as *as); /* NULL: kernel mappings only */
 void arch_as_destroy(struct arch_as *as); /* must not be the active space */
 
+/* Make code just written through the data side (at kernel address p)
+ * visible to instruction fetch. */
+void arch_sync_code(const void *p, size_t len);
+
+/* ---- User mode ---- */
+/* Leave the kernel for good: run user code at entry with stack user_sp in
+ * the current address space. Later exceptions from EL0 enter the kernel on
+ * the stack ending at kstack_top. */
+noreturn void arch_enter_user(uintptr_t entry, uintptr_t user_sp,
+                              uintptr_t kstack_top);
+
 /* ---- Timer ---- */
 void arch_timer_init(unsigned hz);      /* call clock_tick() hz times a second */
 u64  arch_uptime_ms(void);              /* milliseconds since arch_timer_init */
@@ -87,5 +98,8 @@ noreturn void arch_test_fault(void);    /* access an invalid address */
 noreturn void kernel_main(void);        /* boot stub -> C */
 void clock_tick(void);                  /* timer interrupt */
 void sched_preempt(void);               /* end of every IRQ: maybe switch */
+long syscall_dispatch(u64 nr, u64 a0, u64 a1, u64 a2);  /* svc from EL0 */
+/* A user program faulted: report why and end the process. */
+noreturn void proc_kill(const char *why, uintptr_t addr, uintptr_t pc);
 
 #endif /* KERNEL_ARCH_H */

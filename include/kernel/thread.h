@@ -10,6 +10,8 @@
 #include <kernel/compiler.h>
 #include <kernel/types.h>
 
+struct arch_as;
+
 #define MAX_THREADS     16
 #define KSTACK_SIZE     (16 * 1024)     /* 4 pages */
 
@@ -32,6 +34,11 @@ struct thread {
         u64 wake_tick;          /* T_SLEEPING: when to wake */
         struct thread *joiner;  /* thread blocked in thread_join() on us */
         int exit_status;
+        u64 preemptions;        /* times the timer took the CPU away */
+
+        /* User processes only (NULL / 0 for kernel threads): */
+        struct arch_as *as;     /* address space, freed by thread_join() */
+        uintptr_t user_entry;   /* where the program starts */
 };
 
 void sched_init(void);                  /* the caller becomes the idle thread */

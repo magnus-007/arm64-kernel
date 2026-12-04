@@ -53,8 +53,20 @@ ASFLAGS := -ffreestanding -nostdlib -Wall -Wextra -Werror $(COMMON_FLAGS)
 LDFLAGS := -nostdlib -static -no-pie -T $(LDSCRIPT) \
            -Wl,--build-id=none -Wl,-Map=$(BUILD)/kernel.map
 
-SRCS := $(wildcard arch/$(ARCH)/*.S arch/$(ARCH)/*.c kernel/*.c)
+SRCS := $(wildcard arch/$(ARCH)/*.S arch/$(ARCH)/*.c kernel/*.c) user/programs.S
 OBJS := $(patsubst %,$(BUILD)/%.o,$(SRCS))
+
+# User programs: static ELF executables, embedded in the kernel by
+# user/programs.S. Their C library reuses the kernel's formatter and
+# string routines (built separately, with user flags, under build/u/).
+USER_PROGS   := counter primes fault
+USER_ELFS    := $(patsubst %,$(BUILD)/user/%.elf,$(USER_PROGS))
+USER_LIB_SRC := user/lib/crt0.S user/lib/ulib.c kernel/format.c kernel/string.c
+USER_LIB_OBJ := $(patsubst %,$(BUILD)/u/%.o,$(USER_LIB_SRC))
+USER_CFLAGS  := $(CFLAGS_REQUIRED) $(COMMON_FLAGS) -Iuser/include
+USER_ASFLAGS := $(ASFLAGS) -Iuser/include
+USER_LDFLAGS := -nostdlib -static -no-pie -T user/user.ld -Wl,--build-id=none \
+                -Wl,-z,max-page-size=4096 -Wl,-s
 
 QEMU_MACHINE ?= virt
 QEMU_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a72 -m 128M -nographic -kernel $(KERNEL)
@@ -73,6 +85,21 @@ $(BUILD)/%.c.o: %.c
 $(BUILD)/%.S.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
+
+# programs.S .incbin's the user ELF files.
+$(BUILD)/user/programs.S.o: $(USER_ELFS)
+
+$(BUILD)/user/%.elf: $(BUILD)/u/user/%.c.o $(USER_LIB_OBJ) user/user.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_LDFLAGS) -o $@ $< $(USER_LIB_OBJ) -lgcc
+
+$(BUILD)/u/%.c.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/u/%.S.o: %.S
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_ASFLAGS) -c $< -o $@
 
 run: $(KERNEL)
 	$(QEMU) $(QEMU_FLAGS)
@@ -99,4 +126,7 @@ disasm: $(KERNEL)
 clean:
 	rm -rf $(BUILD)
 
--include $(OBJS:.o=.d)
+USER_MAIN_OBJ := $(patsubst %,$(BUILD)/u/user/%.c.o,$(USER_PROGS))
+.SECONDARY: $(USER_MAIN_OBJ)    # keep them: make would delete intermediates
+
+-include $(OBJS:.o=.d) $(USER_LIB_OBJ:.o=.d) $(USER_MAIN_OBJ:.o=.d)

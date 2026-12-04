@@ -90,6 +90,7 @@ static void schedule(void)
         next->state = T_RUNNING;
         current = next;
         switches++;
+        arch_as_switch(next->as);       /* kernel half is the same everywhere */
         arch_context_switch(&prev->sp, next->sp);
 }
 
@@ -106,8 +107,14 @@ void sched_tick(u64 now)
 
 void sched_preempt(void)
 {
-        if (need_resched)
-                schedule();
+        if (need_resched) {
+                struct thread *me = current;
+                u64 before = switches;
+
+                schedule();             /* returns when we run again */
+                if (switches != before)
+                        me->preemptions++;
+        }
 }
 
 struct thread *thread_alloc(const char *name, void (*fn)(void *), void *arg)
@@ -204,6 +211,8 @@ int thread_join(struct thread *t)
         }
         int status = t->exit_status;
         page_free_n(t->kstack, KSTACK_SIZE / PAGE_SIZE);  /* safe: never runs again */
+        if (t->as)
+                arch_as_destroy(t->as); /* not active: we switched away from it */
         t->state = T_UNUSED;
         arch_irq_restore(flags);
         return status;

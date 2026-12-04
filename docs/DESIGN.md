@@ -318,6 +318,88 @@ Thread stacks (16 KiB) now come from the page allocator and are freed by
 blocks. The canary check from milestone 3 catches overflows at the next
 context switch.
 
+## Milestone 5: user mode
+
+### Programs are ELF files inside the kernel
+
+There is no file system, so each user program (`user/*.c`) is built as a
+static ELF executable linked at `0x8000_0000`. It is then embedded byte for
+byte in the kernel's `.rodata` by `user/programs.S` (`.incbin`).
+`user/user.ld` starts every segment on a page boundary so the loader can map
+text R-X, rodata R-- and data/bss RW-. The C library is tiny: `crt0.S`
+(call `main`, pass its result to `exit`), syscall wrappers, and a `printf`
+that reuses the kernel's own `format.c`. Each `printf` is one `write()`, so
+lines from different processes never mix.
+
+`kernel/elf.c` treats the image as untrusted input. It checks the header,
+bounds-checks every offset and size against the file and the user region,
+and refuses writable+executable segments (through `arch_as_map`). Each
+segment gets fresh zeroed pages, which also takes care of `.bss`. Code pages
+are cleaned to the point of unification and the I-cache is invalidated
+(`arch_sync_code`) before anything runs them.
+
+### Entering EL0
+
+A process is a thread with an address space. Its first kernel code,
+`proc_entry`, calls `arch_enter_user()` (`vectors.S`). That builds a trap
+frame at the very top of the thread's kernel stack, with `ELR` = entry point,
+`SP_EL0` = user stack top, `SPSR` = 0 (EL0t, interrupts unmasked) and every
+register zero. It then jumps into the normal `trap_return`. Starting a
+program uses exactly the same path as returning from a system call, so there
+is no second "go to user mode" code path to get wrong. Afterwards `SP_EL1`
+sits at the top of the kernel stack whenever user code runs, so each trap
+from EL0 starts on an empty stack.
+
+### System calls
+
+`svc #0`, number in x8, arguments in x0–x2, result in x0. Negative means
+`-errno`. This is the Linux arm64 convention, so the wrappers look familiar.
+The numbers live in `include/kernel/syscall_nr.h`, the one header shared by
+kernel and user code.
+
+| Nr | Call | Notes |
+|---|---|---|
+| 0 | `write(fd, buf, len)` | fd 1 or 2; at most 4096 bytes; `-EFAULT` for a bad buffer |
+| 1 | `yield()` | |
+| 2 | `exit(status)` | status is returned by `thread_join()` |
+| 3 | `getpid()` | the thread id |
+
+The kernel never dereferences a user pointer. `write()` translates each page
+of the buffer through the caller's page tables. That also checks that EL0
+may read it. It then reads the bytes through the kernel's identity map. A
+pointer into kernel memory fails translation just like an unmapped one, so
+the demo's `write(1, kernel_address, 16)` gets `-EFAULT` and nothing is
+printed. The whole buffer is checked before any of it is written, so a bad
+call has no effect.
+
+System calls run with IRQs masked, as all exception handlers do, so they're
+never preempted. Every call here is short, and `yield`/`exit` switch threads
+explicitly.
+
+### Faults kill the process, not the kernel
+
+Any other synchronous exception from EL0 is decoded into one line (exception
+class, fault status, read/write, address, pc). The process exits with status
+-1, and the other processes carry on. The demo's `fault` program stores to
+the kernel image at `0x4008_0000` and is killed with a level-3 permission
+fault. Synchronous exceptions from EL1 are still kernel bugs and still panic.
+
+### Preemption at EL0
+
+A timer interrupt from EL0 takes the same `sched_preempt()` path as one
+from EL1. Each thread counts how often the timer took the CPU away. `primes`
+never yields, and init reports it was preempted several times while the
+`counter` processes kept printing. The test runner requires that count to be
+non-zero.
+
+### Lifetime and cleanup
+
+`init` starts all four programs, then `thread_join()`s each one. Joining
+frees the kernel stack and the address space (page tables plus every mapped
+page). That's safe because the zombie can't run again and its address space
+is no longer active. Init then checks the free-page count is back where it
+started, and panics if even one page leaked.
+
 ## Architecture boundary
 
 `include/kernel/arch.h` is the only interface portable code uses to reach the

@@ -2,7 +2,11 @@
 """Boot the kernel in QEMU and check its serial output.
 
 Each test case boots QEMU headless and waits for a list of expected lines,
-which must appear in order. A case fails if:
+which must appear in order. Output from concurrently running user programs
+interleaves differently from run to run, so a case can also list lines that
+must appear somewhere ("expect_anywhere") and regular expressions some line
+must match ("expect_regex"); both are checked once the ordered list is done.
+A case fails if:
   * QEMU prints a forbidden pattern (e.g. a kernel panic),
   * QEMU exits before every expected line has appeared, or
   * the timeout expires.
@@ -15,12 +19,13 @@ Standard library only; works with Python 3.9+.
 
 import argparse
 import os
+import re
 import selectors
 import subprocess
 import sys
 import time
 
-BANNER = "arm64-kernel v0.4"
+BANNER = "arm64-kernel v1.0"
 
 
 def boot_lines(entry_el):
@@ -57,7 +62,36 @@ def milestone_lines():
         "[mem] address spaces OK: VA 0x80000000 reads 0xaaaa0000aaaa0000 "
         "in one space and 0xbbbb0000bbbb0000 in the other",
         "[boot] milestone 4 OK",
+        # 5: user mode (lines printed by init, so their order is fixed)
+        "[proc] started pid 8 (counter)",
+        "[proc] started pid 9 (counter)",
+        "[proc] started pid 10 (primes)",
+        "[proc] started pid 11 (fault)",
+        "[proc] pid 8 (counter) exited with status 0",
+        "[proc] pid 9 (counter) exited with status 0",
+        "[proc] pid 10 (primes) exited with status 33860",
+        "[proc] pid 11 (fault) exited with status -1",
+        "[proc] all processes reaped, no pages leaked",
+        "[boot] milestone 5 OK",
     ]
+
+
+# Printed by the user programs themselves, in an order that varies.
+USER_LINES = [
+    "[user 8] counter: step 1 of 3",
+    "[user 8] counter: step 3 of 3",
+    "[user 9] counter: step 1 of 3",
+    "[user 9] counter: step 3 of 3",
+    "[user 10] primes: found 33860",
+    "[user 11] fault: write() from kernel memory returned -14",
+    "[proc] pid 11 (fault) killed: data abort from lower EL "
+    "(permission fault, level 3), write at 0x40080000",
+]
+
+USER_REGEX = [
+    # The CPU-bound program must have been preempted at EL0 at least once.
+    r"\(primes\) exited with status 33860, preempted [1-9]\d* times",
+]
 
 
 # Store a word at the base of RAM before boot (see asm/platform.h):
@@ -75,12 +109,16 @@ CASES = [
         "name": "boot-el1",
         "machine": "virt",
         "expect": boot_lines(1) + milestone_lines(),
+        "expect_anywhere": USER_LINES,
+        "expect_regex": USER_REGEX,
     },
     {
         # virtualization=on starts the CPU at EL2; boot.S must drop to EL1.
         "name": "boot-el2",
         "machine": "virt,virtualization=on",
         "expect": boot_lines(2) + milestone_lines(),
+        "expect_anywhere": USER_LINES,
+        "expect_regex": USER_REGEX,
     },
     {
         # Four CPUs: the banner must still be printed exactly once.
@@ -88,6 +126,7 @@ CASES = [
         "machine": "virt",
         "extra": ["-smp", "4"],
         "expect": boot_lines(1) + milestone_lines(),
+        "expect_anywhere": USER_LINES,
         "expect_once": [BANNER],
     },
     {
@@ -194,6 +233,12 @@ def run_case(args, case):
             count = output.count(line)
             if count != 1:
                 passed, reason = False, "%r printed %d times" % (line, count)
+        for line in case.get("expect_anywhere", []):
+            if line not in output:
+                passed, reason = False, "never printed: %r" % line
+        for pattern in case.get("expect_regex", []):
+            if not re.search(pattern, output):
+                passed, reason = False, "no line matches: %r" % pattern
     return passed, reason, output
 
 

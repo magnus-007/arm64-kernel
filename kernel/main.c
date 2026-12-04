@@ -10,13 +10,14 @@
 #include <kernel/kprintf.h>
 #include <kernel/page.h>
 #include <kernel/panic.h>
+#include <kernel/proc.h>
 #include <kernel/selftest.h>
 #include <kernel/thread.h>
 
 static const char banner[] =
         "\n"
         "========================================\n"
-        "  arm64-kernel v0.4 (AArch64, QEMU virt)\n"
+        "  arm64-kernel v1.0 (AArch64, QEMU virt)\n"
         "========================================\n";
 
 /*
@@ -35,6 +36,51 @@ static void kprintf_selftest(void)
         kprintf("[test] ksnprintf: \"%s\" len=%d\n", buf, n);
 }
 
+/* User programs embedded by user/programs.S. */
+#define USER_PROGRAM(name) \
+        extern const char user_##name##_elf[], user_##name##_elf_end[]
+USER_PROGRAM(counter);
+USER_PROGRAM(primes);
+USER_PROGRAM(fault);
+
+static const struct {
+        const char *name;
+        const char *start, *end;
+} programs[] = {
+        { "counter", user_counter_elf, user_counter_elf_end },
+        { "counter", user_counter_elf, user_counter_elf_end },
+        { "primes",  user_primes_elf,  user_primes_elf_end },
+        { "fault",   user_fault_elf,   user_fault_elf_end },
+};
+
+/* Start every program at once, then wait for each to finish. */
+static void run_user_programs(void)
+{
+        struct thread *t[ARRAY_SIZE(programs)];
+        size_t free_before = page_free_count();
+
+        for (size_t i = 0; i < ARRAY_SIZE(programs); i++) {
+                t[i] = proc_spawn(programs[i].name, programs[i].start,
+                                  (size_t)(programs[i].end - programs[i].start));
+                if (!t[i])
+                        panic("cannot start %s", programs[i].name);
+                kprintf("[proc] started pid %d (%s)\n", t[i]->tid, t[i]->name);
+        }
+        for (size_t i = 0; i < ARRAY_SIZE(programs); i++) {
+                int pid = t[i]->tid;
+                int status = thread_join(t[i]);
+                /* Read after the join: the slot isn't reused until the next
+                 * thread_alloc(), and only this thread allocates. */
+                kprintf("[proc] pid %d (%s) exited with status %d, "
+                        "preempted %lu times\n", pid, programs[i].name, status,
+                        (unsigned long)t[i]->preemptions);
+        }
+        if (page_free_count() != free_before)
+                panic("user programs leaked %ld pages",
+                      (long)(free_before - page_free_count()));
+        kprintf("[proc] all processes reaped, no pages leaked\n");
+}
+
 /* The first thread: run each milestone's checks in order. */
 static void init_main(void *arg)
 {
@@ -45,6 +91,9 @@ static void init_main(void *arg)
         kprintf("[boot] milestone 3 OK\n");
         selftest_memory();
         kprintf("[boot] milestone 4 OK\n");
+        run_user_programs();
+        kprintf("[boot] milestone 5 OK\n");
+        kprintf("[boot] all milestones passed; idling\n");
 }
 
 noreturn void kernel_main(void)

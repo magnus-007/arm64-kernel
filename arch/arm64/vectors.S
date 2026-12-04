@@ -118,3 +118,28 @@ trap_return:
         ldp     x28, x29, [sp, #TF_X(28)]
         add     sp, sp, #TF_SIZE        // pop the frame
         eret                            // PC = ELR_EL1, PSTATE = SPSR_EL1
+
+/*
+ * noreturn void arch_enter_user(uintptr_t entry, uintptr_t user_sp,
+ *                               uintptr_t kstack_top)
+ *
+ * Start a user program by "returning" from an exception it never took:
+ * build a trap frame at the very top of this thread's kernel stack that
+ * resumes EL0 at entry, then take the normal exit path. The thread's old
+ * kernel call chain is abandoned. From now on SP_EL1 rests at kstack_top
+ * whenever user code runs, so every trap from EL0 starts on an empty stack.
+ *   x0 = entry, x1 = user_sp, x2 = kstack_top (16-byte aligned)
+ */
+        .global arch_enter_user
+arch_enter_user:
+        msr     daifset, #2             // no IRQs while sp moves
+        sub     sp, x2, #TF_SIZE        // frame at the top of the stack
+        mov     x3, sp                  // x3 = write cursor
+        add     x4, sp, #TF_ELR         // end of x0-x30 + sp_el0
+1:      stp     xzr, xzr, [x3], #16     // zero 2 words, advance
+        cmp     x3, x4
+        b.lo    1b                      // user starts with all registers 0
+        str     x1, [sp, #TF_SP_EL0]    // user stack pointer
+        stp     x0, xzr, [sp, #TF_ELR]  // ELR = entry; SPSR = 0, meaning
+                                        // EL0t with D/A/I/F all unmasked
+        b       trap_return             // restore the frame and eret to EL0

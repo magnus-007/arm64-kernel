@@ -143,6 +143,22 @@ void arch_mmu_init(void)
                 (void *)__text_end, (void *)__rodata_end, (void *)ke);
 }
 
+void arch_sync_code(const void *p, size_t len)
+{
+        size_t line = 4ul << (read_sysreg(ctr_el0) & 0xf);     /* IminLine */
+        size_t dline = 4ul << ((read_sysreg(ctr_el0) >> 16) & 0xf);
+        uintptr_t start = (uintptr_t)p, end = start + len;
+
+        if (dline < line)
+                line = dline;           /* step by the smaller line size */
+        for (uintptr_t a = start & ~(line - 1); a < end; a += line)
+                __asm__ __volatile__("dc cvau, %0" :: "r"(a) : "memory");
+        __asm__ __volatile__("dsb ish\n\t"     /* data written back to PoU */
+                             "ic iallu\n\t"    /* then drop stale instructions */
+                             "dsb ish\n\t"
+                             "isb" ::: "memory");
+}
+
 void arch_free_memory(uintptr_t *start, uintptr_t *end)
 {
         *start = (uintptr_t)__kernel_end;       /* page aligned by linker.ld */

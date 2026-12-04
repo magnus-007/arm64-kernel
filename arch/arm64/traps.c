@@ -25,6 +25,7 @@ _Static_assert(TF_SIZE % 16 == 0, "sp must stay 16-byte aligned");
 #define ESR_IL(esr)     (((esr) >> 25) & 1)     /* 32-bit instruction */
 #define ESR_ISS(esr)    ((esr) & 0x1ffffff)     /* class-specific syndrome */
 
+#define EC_SVC64        0x15
 #define EC_BRK          0x3c
 #define EC_IABT_LOW     0x20
 #define EC_IABT_CUR     0x21
@@ -49,7 +50,7 @@ static const char *ec_name(u32 ec)
         case 0x01: return "WFI/WFE trapped";
         case 0x07: return "FP/SIMD access trapped";
         case 0x0e: return "illegal execution state";
-        case 0x15: return "SVC from AArch64";
+        case EC_SVC64: return "SVC from AArch64";
         case 0x18: return "MSR/MRS/system instruction trapped";
         case EC_IABT_LOW: return "instruction abort from lower EL";
         case EC_IABT_CUR: return "instruction abort, same EL";
@@ -66,8 +67,9 @@ static const char *ec_name(u32 ec)
         }
 }
 
-/* Fault status code (IFSC/DFSC) for instruction and data aborts. */
-static void print_fault_status(u32 iss, bool is_data)
+/* Describe an abort's fault status code (IFSC/DFSC), e.g.
+ * "translation fault, level 2". */
+static void describe_fsc(char *buf, size_t size, u32 iss)
 {
         static const char *const kinds[4] = {
                 "address size fault", "translation fault",
@@ -75,18 +77,29 @@ static void print_fault_status(u32 iss, bool is_data)
         };
         u32 fsc = iss & 0x3f;
 
-        kprintf("            FSC=0x%02x (", fsc);
         if (fsc < 0x10)
-                kprintf("%s, level %u", kinds[fsc >> 2], fsc & 3);
+                ksnprintf(buf, size, "%s, level %u", kinds[fsc >> 2], fsc & 3);
         else if (fsc == 0x10)
-                kprintf("synchronous external abort");
+                ksnprintf(buf, size, "synchronous external abort");
         else if (fsc == 0x21)
-                kprintf("alignment fault");
+                ksnprintf(buf, size, "alignment fault");
         else
-                kprintf("not decoded");
-        kprintf(")");
+                ksnprintf(buf, size, "not decoded");
+}
+
+static const char *access_kind(u32 iss)
+{
+        return (iss & (1u << 6)) ? "write" : "read";    /* ISS.WnR */
+}
+
+static void print_fault_status(u32 iss, bool is_data)
+{
+        char what[48];
+
+        describe_fsc(what, sizeof(what), iss);
+        kprintf("            FSC=0x%02x (%s)", iss & 0x3f, what);
         if (is_data)
-                kprintf(", %s", (iss & (1u << 6)) ? "write" : "read");  /* WnR */
+                kprintf(", %s", access_kind(iss));
         kprintf("\n");
 }
 
@@ -131,9 +144,43 @@ void arm64_dump_frame(const struct trap_frame *tf, unsigned kind)
         kprintf("  sp  = 0x%016lx\n", sp);
 }
 
+/*
+ * A synchronous exception from user code. svc is a system call. Anything
+ * else is the program's fault: it is killed and the kernel carries on.
+ */
+static void handle_user_sync(struct trap_frame *tf, u64 esr)
+{
+        u32 ec = ESR_EC(esr), iss = ESR_ISS(esr);
+        char why[96];
+
+        if (ec == EC_SVC64) {
+                /* ELR already points past the svc, so returning resumes
+                 * after it. The result goes back in x0. */
+                tf->x[0] = (u64)syscall_dispatch(tf->x[8], tf->x[0],
+                                                 tf->x[1], tf->x[2]);
+                return;
+        }
+
+        int n = ksnprintf(why, sizeof(why), "%s", ec_name(ec));
+        if (ec == EC_DABT_LOW || ec == EC_IABT_LOW) {
+                char fsc[48];
+                describe_fsc(fsc, sizeof(fsc), iss);
+                n += ksnprintf(why + n, sizeof(why) - n, " (%s)", fsc);
+                if (ec == EC_DABT_LOW)
+                        ksnprintf(why + n, sizeof(why) - n, ", %s",
+                                  access_kind(iss));
+        }
+        proc_kill(why, read_sysreg(far_el1), tf->elr);
+}
+
 static void handle_sync(struct trap_frame *tf, unsigned kind)
 {
         u64 esr = read_sysreg(esr_el1);
+
+        if (kind == VEC_EL0_SYNC) {
+                handle_user_sync(tf, esr);
+                return;
+        }
 
         /* Self-test breakpoint: report back through x0 and skip the brk. */
         if (ESR_EC(esr) == EC_BRK && (esr & 0xffff) == BRK_SELFTEST) {

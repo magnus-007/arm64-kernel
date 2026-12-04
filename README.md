@@ -3,9 +3,13 @@
 A small, readable bare-metal kernel for 64-bit ARM (AArch64), written in C and
 assembly and run on QEMU's `virt` machine.
 
-The aim is a kernel you can read in an afternoon. It should still be correct: it boots from
-EL2 or EL1, prints over a PL011 UART, and every milestone is checked by an
-automated boot test in CI.
+The aim is a kernel you can read in an afternoon. It should still be
+correct. In about 3,500 lines it boots from EL2 or EL1, handles exceptions and
+interrupts (GICv2, generic timer), runs preemptively scheduled kernel threads,
+turns on the MMU with per-section permissions, and runs several isolated
+user programs at EL0 that talk to it through `svc` system calls. One of them
+deliberately touches kernel memory and is killed while the rest carry on.
+Every feature is checked by an automated boot test in CI.
 
 ## Status
 
@@ -13,9 +17,9 @@ automated boot test in CI.
 |---|---|---|
 | 1 | Boot, EL2→EL1 drop, PL011 UART, `kprintf` | ✅ done |
 | 2 | Exception vectors, GICv2, 100 Hz generic timer | ✅ done |
-| 3 | Kernel threads, preemptive round-robin scheduler | planned |
-| 4 | Page allocator, 4 KB page tables, MMU | planned |
-| 5 | EL0 user processes, `svc` syscalls | planned |
+| 3 | Kernel threads, preemptive round-robin scheduler | ✅ done |
+| 4 | Page allocator, 4 KB page tables, MMU, per-process address spaces | ✅ done |
+| 5 | EL0 user processes, ELF loader, `svc` syscalls | ✅ done |
 
 ## Building
 
@@ -53,9 +57,12 @@ qemu-system-aarch64 -M virt -cpu cortex-a72 -m 128M -nographic -kernel build/ker
 
 ## Sample output
 
+A full boot under `make run-el2`. The `[user N]` lines come from programs
+running at EL0, and their order varies from run to run.
+
 ```
 ========================================
-  arm64-kernel v0.2 (AArch64, QEMU virt)
+  arm64-kernel v1.0 (AArch64, QEMU virt)
 ========================================
 [boot] entered at EL2, now running at EL1
 [boot] CPU: Cortex-A72 (MIDR_EL1=0x410fd083)
@@ -65,45 +72,82 @@ qemu-system-aarch64 -M virt -cpu cortex-a72 -m 128M -nographic -kernel build/ker
 [test] ksnprintf: "truncate-me-123" len=17
 [trap] exception vectors installed at 0x40080800
 [test] brk round trip: x0-x30 preserved, handler result returned in x0
+[mmu] on: 39-bit VA, 4 KiB pages; kernel text R-X 0x40080000-0x40085000, rodata R-- to 0x4008e000, data RW- to 0x4009d000
+[mem] page allocator: 32611 free pages (130444 KiB) at 0x4009d000-0x48000000
 [gic] GICv2 at 0x8000000/0x8010000: 288 interrupt IDs, enabled
 [timer] virtual timer at 100 Hz (625000 counter ticks per period)
-[timer] 100 ticks, uptime 1002 ms
-[timer] 200 ticks, uptime 2002 ms
+[timer] 100 Hz tick OK: sleep(500 ms) took 50 ticks, 501 ms
 [boot] milestone 2 OK
-[timer] 300 ticks, uptime 3001 ms
-...
+[sched] preemption OK: 3 busy threads finished without yielding (6 context switches)
+[sched] sleep/join OK: woke in order 20 40 60 ms, exit statuses returned by join
+[boot] milestone 3 OK
+[mem] page allocator OK: single and contiguous pages, zeroed, all freed
+[mem] address spaces OK: VA 0x80000000 reads 0xaaaa0000aaaa0000 in one space and 0xbbbb0000bbbb0000 in the other
+[boot] milestone 4 OK
+[proc] started pid 8 (counter)
+[proc] started pid 9 (counter)
+[proc] started pid 10 (primes)
+[proc] started pid 11 (fault)
+[user 8] counter: step 1 of 3
+[user 10] primes: counting primes below 400000
+[user 11] fault: write() from kernel memory returned -14
+[user 11] fault: now storing to kernel memory at 0x40080000
+[proc] pid 11 (fault) killed: data abort from lower EL (permission fault, level 3), write at 0x40080000, pc 0x8000007c
+[user 8] counter: step 2 of 3
+[user 9] counter: step 1 of 3
+[user 8] counter: step 3 of 3
+[user 9] counter: step 2 of 3
+[user 9] counter: step 3 of 3
+[proc] pid 8 (counter) exited with status 0, preempted 0 times
+[proc] pid 9 (counter) exited with status 0, preempted 1 times
+[user 10] primes: found 33860
+[proc] pid 10 (primes) exited with status 33860, preempted 5 times
+[proc] pid 11 (fault) exited with status -1, preempted 0 times
+[proc] all processes reaped, no pages leaked
+[boot] milestone 5 OK
+[boot] all milestones passed; idling
 ```
 
-An unexpected exception prints a decoded dump and panics, for example:
+An unexpected exception *in the kernel* prints a decoded dump and panics.
+This is the `data-abort` test, a deliberate near-NULL read:
 
 ```
 *** Unhandled exception: Synchronous (EL1h) ***
-  ESR_EL1  = 0x0000000096000000  EC=0x25 (data abort, same EL), IL=1, ISS=0x0000000
-            FSC=0x00 (address size fault, level 0), read
+  ESR_EL1  = 0x0000000096000006  EC=0x25 (data abort, same EL), IL=1, ISS=0x0000006
+            FSC=0x06 (translation fault, level 2), read
   ELR_EL1  = 0x000000004008114c  (faulting/return address)
-  FAR_EL1  = 0xffff000000000000  (fault address; valid for aborts)
+  FAR_EL1  = 0x0000000000000010  (fault address; valid for aborts)
   SPSR_EL1 = 0x00000000600003c5  (EL1h, DAIF=DAIF)
-  x0  = 0xffff000000000000  x1  = 0x0000000009000000  x2  = 0x0000000009000018
   ...
 PANIC: unhandled synchronous exception
 ```
 
 ## Testing
 
-`make test` runs `tools/run_tests.py`. Each case boots QEMU headless and waits
-for a list of lines, which must appear in order. A case fails on a timeout
-(10 s by default), on early QEMU exit, or on forbidden output such as `PANIC`.
-Current cases:
+`make test` runs `tools/run_tests.py`. Each case boots QEMU headless and
+waits for a list of lines that must appear in order. The kernel checks itself
+and panics if a check fails, so every `... OK` line means something. Output
+from the concurrent user programs varies in order, so those lines only have to
+appear somewhere, and a regex checks that the CPU-bound program was really
+preempted at EL0. A case fails on a timeout (10 s by default), on early QEMU
+exit, or on forbidden output such as `PANIC`.
 
-- `boot-el1`: default machine, kernel entered at EL1
-- `boot-el2`: `virtualization=on`, kernel entered at EL2 and must drop to EL1
+- `boot-el1`: default machine, kernel entered at EL1; all five milestones
+- `boot-el2`: `virtualization=on`, so the kernel enters at EL2 and must drop to EL1
 - `boot-smp4`: four CPUs; the banner must appear exactly once
-- `data-abort`: the kernel reads an invalid address on purpose and must print
-  a decoded exception dump and panic
+- `data-abort`: the kernel reads address `0x10` on purpose and must print a
+  decoded exception dump and panic. The runner sets a flag word at the base
+  of RAM with QEMU's `-device loader`, and the kernel reads it at boot
+  (`arch_test_flags()`).
 
-The boot cases also check the exception round-trip self-test and wait for 300
-timer ticks. The `data-abort` case sets a flag word at the base of RAM with
-QEMU's `-device loader`, which the kernel reads at boot (`arch_test_flags()`).
+What the boot cases check, by milestone:
+
+| | Check |
+|---|---|
+| 2 | `brk` round trip preserves x0–x30; `sleep(500 ms)` takes 50 ticks of the 100 Hz timer |
+| 3 | three threads that never yield all finish (only possible with preemption); sleepers wake in deadline order; `join` returns exit statuses |
+| 4 | allocator accounting; the same VA reads different data in two address spaces; teardown frees every page |
+| 5 | four processes run concurrently; `write()` of a kernel pointer returns `-EFAULT`; a store to kernel memory kills only that process; exit statuses; no leaked pages |
 
 Serial output for each case is saved to `build/test-<case>.log`. To record
 QEMU's interrupt trace as well, run `python3 tools/run_tests.py --qemu-log`.
@@ -118,15 +162,27 @@ make gdb        # terminal 2: attach, with breakpoints on _start and kernel_main
 ## Layout
 
 ```
-arch/arm64/        boot.S, vectors.S, selftest.S, linker.ld,
-                   uart.c, cpu.c, traps.c, gic.c, timer.c
-arch/arm64/include/asm/   arm64-only headers (system registers, MMIO, addresses)
+arch/arm64/        boot.S       entry, EL2->EL1 drop, stack, .bss
+                   vectors.S    exception vectors, trap frame, entering EL0
+                   switch.S     thread context switch
+                   selftest.S   exception round-trip test
+                   mmu.c        page tables, MMU, address spaces
+                   traps.c      exception dispatch, dumps, user faults
+                   gic.c, timer.c, uart.c, cpu.c, thread.c, linker.ld
+arch/arm64/include/asm/   arm64-only headers (system registers, MMU, trap frame)
 include/kernel/    portable headers; arch.h is the architecture interface
-kernel/            portable kernel code (main, printf, string, clock, panic)
-user/              user programs (milestone 5)
+kernel/            portable code: main, thread (scheduler), page (allocator),
+                   proc, elf, syscall, selftest, clock, panic, printf/format
+user/              user programs (counter, primes, fault), crt0 and C library,
+                   user.ld, programs.S (embeds them in the kernel)
 tools/             test runner, platform checker, GDB script
-docs/DESIGN.md     design decisions and trade-offs
+docs/DESIGN.md     design decisions and trade-offs, milestone by milestone
 ```
 
-Start with `arch/arm64/boot.S`, then `kernel/main.c`. For interrupts, read
-`arch/arm64/vectors.S`, then `traps.c`, `gic.c` and `timer.c`.
+Suggested reading order:
+
+1. `arch/arm64/boot.S`, then `kernel/main.c`
+2. `arch/arm64/vectors.S`, then `traps.c`, `gic.c`, `timer.c`
+3. `arch/arm64/switch.S`, then `kernel/thread.c`
+4. `arch/arm64/mmu.c`, then `kernel/page.c`
+5. `kernel/proc.c`, `kernel/elf.c`, `kernel/syscall.c`, then `user/`
