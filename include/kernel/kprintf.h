@@ -21,4 +21,7 @@ int kvprintf(const char *fmt, va_list ap);
 int ksnprintf(char *buf, size_t size, const char *fmt, ...) __printf(3, 4);
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 
+/* Write len raw bytes to the console ("\n" becomes CR LF), atomically. */
+void console_write(const char *s, size_t len);
+
 #endif /* KERNEL_KPRINTF_H */

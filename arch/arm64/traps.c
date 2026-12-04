@@ -156,6 +156,7 @@ void arm64_trap(struct trap_frame *tf, unsigned kind)
         case VEC_EL1H_IRQ:
         case VEC_EL0_IRQ:
                 gic_handle_irq();
+                sched_preempt();        /* the tick may have asked to switch */
                 break;
         default:
                 arm64_dump_frame(tf, kind);
@@ -192,6 +193,21 @@ void arch_irq_enable(void)
 void arch_irq_disable(void)
 {
         __asm__ __volatile__("msr daifset, #2" ::: "memory");  /* set I */
+}
+
+unsigned long arch_irq_save(void)
+{
+        unsigned long daif;
+
+        __asm__ __volatile__("mrs %0, daif\n\t"        /* remember D/A/I/F */
+                             "msr daifset, #2"         /* mask IRQs */
+                             : "=r"(daif) :: "memory");
+        return daif;
+}
+
+void arch_irq_restore(unsigned long flags)
+{
+        __asm__ __volatile__("msr daif, %0" :: "r"(flags) : "memory");
 }
 
 void arch_wait_for_interrupt(void)

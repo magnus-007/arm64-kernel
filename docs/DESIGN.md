@@ -193,6 +193,57 @@ The interrupt handler only reprograms `CVAL` and calls the portable
 `clock_tick()`. The idle loop sleeps in `wfi` and prints uptime once a second,
 so interrupt context never touches the UART.
 
+## Milestone 3: threads
+
+### A thread is a saved stack pointer
+
+`arch_context_switch()` (`switch.S`) pushes the callee-saved registers
+x19–x30 onto the current stack, stores `sp` in the old thread, loads the new
+thread's `sp`, pops and returns. The caller-saved registers need no saving,
+because the switch is an ordinary function call. A suspended thread is
+therefore just its stack: its call chain, plus a trap frame if an interrupt
+preempted it. Portable code never sees register layouts. `struct thread`
+holds a single `uintptr_t sp`.
+
+A new thread gets a hand-made switch frame whose saved x30 is
+`thread_trampoline`, with the entry point and argument in x19/x20. The
+trampoline unmasks IRQs (switches always happen with them masked), calls
+`entry(arg)` and then `thread_exit(0)`.
+
+### Scheduling and preemption
+
+Round robin over a fixed table of 16 threads. `pick_next()` takes the first
+runnable thread after the current one. Slot 0 is the idle thread, the boot
+context itself, chosen only when nothing else can run. Every timer tick sets
+`need_resched`, and the IRQ exit path calls `sched_preempt()`, so the time
+slice is one tick (10 ms). A thread preempted inside an interrupt is switched
+out *from within the handler*. Its trap frame stays on its own stack, and
+when it is picked again the handler simply finishes and `eret`s.
+
+The self-test proves preemption, not just switching. Three threads spin
+without ever yielding until all three have made progress. Without
+preemption the first would spin forever and the test would time out.
+
+### Locking
+
+There is one CPU (QEMU keeps the secondaries powered off), so masking IRQs
+is a complete lock. Scheduler state is only touched under
+`arch_irq_save()`/`arch_irq_restore()`, which nest correctly. `kprintf` holds
+the same lock for a whole call, so lines from different threads never
+interleave. The cost is that IRQs stay masked while a line is printed. That's
+harmless under QEMU, but on real hardware it would be about 87 µs per
+character at 115200 baud. An SMP kernel would need real spinlocks here.
+
+### Sleeping, joining, stacks
+
+`thread_sleep_ms()` rounds up to whole ticks, and `sched_tick()` wakes due
+sleepers. `thread_join()` blocks until the target is a zombie, then returns
+its exit status and frees the slot. Freeing at join time is safe because a
+zombie never runs again, so nothing is using its stack. Each thread has a
+16 KiB stack from a static array. The bottom word is a canary that is
+checked at every switch, so an overflow panics with the thread's name instead
+of silently corrupting a neighbour.
+
 ## Architecture boundary
 
 `include/kernel/arch.h` is the only interface portable code uses to reach the

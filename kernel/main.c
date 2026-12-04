@@ -2,16 +2,20 @@
  * main.c — portable kernel entry point.
  *
  * The architecture's boot stub has already set up a stack and zeroed .bss.
+ * kernel_main() brings up the hardware, then becomes the idle thread; the
+ * first real thread, init, runs the boot-time checks and demos.
  */
 #include <kernel/arch.h>
 #include <kernel/clock.h>
 #include <kernel/kprintf.h>
 #include <kernel/panic.h>
+#include <kernel/selftest.h>
+#include <kernel/thread.h>
 
 static const char banner[] =
         "\n"
         "========================================\n"
-        "  arm64-kernel v0.2 (AArch64, QEMU virt)\n"
+        "  arm64-kernel v0.3 (AArch64, QEMU virt)\n"
         "========================================\n";
 
 /*
@@ -30,27 +34,14 @@ static void kprintf_selftest(void)
         kprintf("[test] ksnprintf: \"%s\" len=%d\n", buf, n);
 }
 
-/*
- * Idle loop: sleep until an interrupt, and report uptime once a second.
- * Printing happens here rather than in the interrupt handler, so handlers
- * stay short and never compete with this code for the UART.
- */
-static noreturn void idle_loop(void)
+/* The first thread: run each milestone's checks in order. */
+static void init_main(void *arg)
 {
-        u64 next_report = CLOCK_HZ;
-
-        for (;;) {
-                arch_wait_for_interrupt();
-                u64 now = clock_ticks();
-                if (now < next_report)
-                        continue;
-
-                kprintf("[timer] %lu ticks, uptime %lu ms\n",
-                        (unsigned long)now, (unsigned long)arch_uptime_ms());
-                if (next_report == 2 * CLOCK_HZ)
-                        kprintf("[boot] milestone 2 OK\n");
-                next_report += CLOCK_HZ;
-        }
+        (void)arg;
+        selftest_timer();
+        kprintf("[boot] milestone 2 OK\n");
+        selftest_threads();
+        kprintf("[boot] milestone 3 OK\n");
 }
 
 noreturn void kernel_main(void)
@@ -72,6 +63,15 @@ noreturn void kernel_main(void)
                 arch_test_fault();
         }
 
+        sched_init();                   /* from here on we are the idle thread */
+        if (!thread_create("init", init_main, NULL))
+                panic("cannot create init thread");
         arch_irq_enable();
-        idle_loop();
+
+        /* Idle: hand the CPU to anyone runnable, otherwise sleep until the
+         * next interrupt (whose handler may switch to a woken thread). */
+        for (;;) {
+                thread_yield();
+                arch_wait_for_interrupt();
+        }
 }

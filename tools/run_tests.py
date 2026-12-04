@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-BANNER = "arm64-kernel v0.2"
+BANNER = "arm64-kernel v0.3"
 
 
 def boot_lines(entry_el):
@@ -38,14 +38,18 @@ def boot_lines(entry_el):
     ]
 
 
-def tick_lines():
-    """Lines that prove the 100 Hz timer interrupt keeps firing."""
+def milestone_lines():
+    """Lines printed by the init thread's checks, milestone by milestone.
+    The kernel panics if a check fails, so each "OK" line is meaningful."""
     return [
+        # 2: exceptions, GIC, timer
         "[timer] virtual timer at 100 Hz",
-        "[timer] 100 ticks, uptime",
-        "[timer] 200 ticks, uptime",
+        "[timer] 100 Hz tick OK: sleep(500 ms) took",
         "[boot] milestone 2 OK",
-        "[timer] 300 ticks, uptime",
+        # 3: threads
+        "[sched] preemption OK: 3 busy threads finished without yielding",
+        "[sched] sleep/join OK: woke in order 20 40 60 ms",
+        "[boot] milestone 3 OK",
     ]
 
 
@@ -63,20 +67,20 @@ CASES = [
     {
         "name": "boot-el1",
         "machine": "virt",
-        "expect": boot_lines(1) + tick_lines(),
+        "expect": boot_lines(1) + milestone_lines(),
     },
     {
         # virtualization=on starts the CPU at EL2; boot.S must drop to EL1.
         "name": "boot-el2",
         "machine": "virt,virtualization=on",
-        "expect": boot_lines(2) + tick_lines(),
+        "expect": boot_lines(2) + milestone_lines(),
     },
     {
         # Four CPUs: the banner must still be printed exactly once.
         "name": "boot-smp4",
         "machine": "virt",
         "extra": ["-smp", "4"],
-        "expect": boot_lines(1) + tick_lines(),
+        "expect": boot_lines(1) + milestone_lines(),
         "expect_once": [BANNER],
     },
     {

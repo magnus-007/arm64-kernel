@@ -7,12 +7,14 @@
  */
 #include <kernel/arch.h>
 #include <kernel/clock.h>
+#include <kernel/thread.h>
 
 static volatile u64 ticks;
 
 void clock_tick(void)
 {
         ticks++;        /* only the interrupt handler writes, so no race */
+        sched_tick(ticks);
 }
 
 u64 clock_ticks(void)
