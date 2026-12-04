@@ -1,6 +1,8 @@
 /*
  * cpu.c — CPU identification and halting.
  */
+#include <asm/mmio.h>
+#include <asm/platform.h>
 #include <asm/sysreg.h>
 #include <kernel/arch.h>
 #include <kernel/kprintf.h>
@@ -51,4 +53,19 @@ noreturn void arch_halt(void)
         __asm__ __volatile__("msr daifset, #0xf");      /* mask all interrupts */
         for (;;)
                 __asm__ __volatile__("wfi");            /* sleep */
+}
+
+unsigned arch_test_flags(void)
+{
+        u32 word = mmio_read32(TEST_FLAGS_ADDR);
+
+        if ((word >> 16) != TEST_FLAGS_MAGIC)
+                return 0;
+        return word & 0xffff;
+}
+
+noreturn void arch_test_fault(void)
+{
+        (void)*(volatile u64 *)INVALID_ADDR;    /* data abort */
+        arch_halt();                            /* not reached */
 }

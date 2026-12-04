@@ -21,4 +21,17 @@
 #define GICD_BASE       0x08000000
 #define GICC_BASE       0x08010000
 
+/*
+ * Test hook: the test runner can store a word at the base of RAM with
+ * QEMU's generic loader (-device loader,addr=...,data=...). The top 16 bits
+ * must be TEST_FLAGS_MAGIC; the low 16 bits are TESTF_* flags (kernel/arch.h).
+ * QEMU zero-fills RAM, so a normal boot reads 0 here.
+ */
+#define TEST_FLAGS_ADDR     RAM_BASE
+#define TEST_FLAGS_MAGIC    0x7e57
+
+/* An address above the CPU's 44-bit physical address range: with the MMU
+ * off, touching it raises an address size fault (data abort, DFSC 0). */
+#define INVALID_ADDR        0xffff000000000000
+
 #endif /* ASM_PLATFORM_H */

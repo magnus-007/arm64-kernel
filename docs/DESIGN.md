@@ -15,6 +15,7 @@ the device tree QEMU generates (`-machine dumpdtb=...`, decompiled with `dtc`).
 | PL011 UART (24 MHz clock) | 0x0900_0000 | SPI 1 → INTID 33 |
 | GICv2 distributor | 0x0800_0000 | — |
 | GICv2 CPU interface | 0x0801_0000 | — |
+| EL1 virtual timer (used) | — | PPI 11 → INTID 27 |
 | EL1 physical timer | — | PPI 14 → INTID 30 |
 
 **Hard-coded addresses rather than parsing the DTB at runtime.** A DTB parser
@@ -116,6 +117,81 @@ truncation rules: it returns the full length and always NUL-terminates.
 
 Not yet safe against concurrent callers. Milestone 3 will need a lock, or
 interrupt masking around output.
+
+## Milestone 2: exceptions and interrupts
+
+### Vector table and trap frame
+
+`vectors.S` holds the 16-slot table (2 KiB aligned, 0x80 bytes per slot).
+Each slot reserves a `struct trap_frame` on the stack, saves x0/x1, puts its
+slot number in x1 and branches to one shared `trap_common`. That routine saves
+x2–x30, `SP_EL0`, `ELR_EL1` and `SPSR_EL1`, then calls `arm64_trap(frame,
+slot)`. The return path restores everything *from the frame*, so C code can
+change the interrupted context. Syscalls (milestone 5) will return values
+through `frame->x[0]`, and new threads (milestone 3) will start by
+"returning" from a frame built by hand. `trap_return` is global for that
+reason.
+
+The frame offsets are plain `#define`s shared with assembly. `_Static_assert`s
+in `traps.c` check them against the C struct, so the two can't drift apart.
+The frame is 272 bytes, a multiple of 16, so `sp` stays aligned.
+
+Every exception is handled on `SP_EL1`, with all of DAIF masked until it
+returns. No nesting means no re-entrancy questions. The cost is interrupt
+latency during long handlers, so handlers stay short and never print on the
+normal path.
+
+FP/SIMD registers are not saved, because everything is built with
+`-mgeneral-regs-only`. User programs will follow the same rule.
+
+### Proving the round trip
+
+`selftest.S` fills x1–x30 with distinct patterns and executes `brk #0x7e57`.
+The handler writes 42 into the saved x0 and steps `ELR` past the `brk`. Back
+in the test, every register must hold its pattern and x0 must be 42. That
+checks the save, the restore, the return address and the
+"result through the frame" path in one go, before interrupts are turned on.
+
+### Exception dump
+
+Anything unexpected prints the vector name, `ESR_EL1` with its exception
+class decoded, the fault status code for aborts, `ELR`, `FAR`, `SPSR` (mode
+and DAIF) and all 31 registers, then panics. The `data-abort` test triggers
+this on purpose by reading `0xffff_0000_0000_0000`. With the MMU off that
+address is beyond the 44-bit physical address range, so it raises an address
+size fault without needing page tables. The test runner turns this on by
+writing a magic word plus flags to the base of RAM with QEMU's
+`-device loader`. On a normal boot that word is zero.
+
+### GICv2
+
+QEMU's GIC has no security extensions by default, so all interrupts stay in
+group 0, signalled as IRQ. Setup disables and clears everything, gives every
+INTID the same priority, routes SPIs to CPU 0 as level-triggered, and enables
+group 0 in both the distributor and the CPU interface. The IRQ handler loops
+"acknowledge (IAR) → run handler → EOI" until IAR reports spurious (1020+).
+That way one exception can drain several pending interrupts. An INTID with no
+handler is reported once and disabled, instead of firing forever.
+
+### Timer: virtual, with absolute deadlines
+
+The milestone plan named the physical timer (INTID 30). The code uses the
+**virtual** timer (`CNTV_*`, INTID 27) because EL1 can always use it, even
+under a hypervisor such as KVM or Apple's Hypervisor.framework, where the
+physical timer may belong to the host. When the kernel enters at EL2,
+`boot.S` sets `CNTVOFF_EL2 = 0`, so virtual time equals physical time.
+
+The frequency comes from `CNTFRQ_EL0` (62.5 MHz on QEMU 11.1), never a
+constant. Each deadline is written to `CVAL` as *previous deadline + period*
+rather than "N ticks from now" via `TVAL`, so handling an interrupt late never
+makes the tick drift. Under QEMU TCG on macOS, interrupts arrive about 2–3 ms
+late on average. That was measured while developing this milestone. The
+uptime reported at tick N still stays within a few ms of N × 10 ms, and the
+error doesn't grow.
+
+The interrupt handler only reprograms `CVAL` and calls the portable
+`clock_tick()`. The idle loop sleeps in `wfi` and prints uptime once a second,
+so interrupt context never touches the UART.
 
 ## Architecture boundary
 

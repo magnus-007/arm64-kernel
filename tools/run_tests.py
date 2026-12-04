@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-BANNER = "arm64-kernel v0.1"
+BANNER = "arm64-kernel v0.2"
 
 
 def boot_lines(entry_el):
@@ -32,33 +32,75 @@ def boot_lines(entry_el):
         "[test] kprintf: -42 42 0xdeadbeef CAFE [    7] [7    ] [-0007] k ok %",
         "[test] kprintf: -9000000000 fedcba9876543210 0x40080000",
         '[test] ksnprintf: "truncate-me-123" len=17',
-        "[boot] milestone 1 OK",
+        "[trap] exception vectors installed at 0x",
+        "[test] brk round trip: x0-x30 preserved, handler result returned in x0",
+        "[gic] GICv2 at 0x8000000/0x8010000",
     ]
+
+
+def tick_lines():
+    """Lines that prove the 100 Hz timer interrupt keeps firing."""
+    return [
+        "[timer] virtual timer at 100 Hz",
+        "[timer] 100 ticks, uptime",
+        "[timer] 200 ticks, uptime",
+        "[boot] milestone 2 OK",
+        "[timer] 300 ticks, uptime",
+    ]
+
+
+# Store a word at the base of RAM before boot (see asm/platform.h):
+# magic 0x7e57 in the top half, TESTF_* flags in the bottom half.
+def test_flags(flags):
+    return ["-device", "loader,addr=0x40000000,data=0x%08x,data-len=4"
+            % (0x7e570000 | flags)]
+
+
+TESTF_DATA_ABORT = 1 << 0
 
 
 CASES = [
     {
         "name": "boot-el1",
         "machine": "virt",
-        "expect": boot_lines(1),
+        "expect": boot_lines(1) + tick_lines(),
     },
     {
         # virtualization=on starts the CPU at EL2; boot.S must drop to EL1.
         "name": "boot-el2",
         "machine": "virt,virtualization=on",
-        "expect": boot_lines(2),
+        "expect": boot_lines(2) + tick_lines(),
     },
     {
         # Four CPUs: the banner must still be printed exactly once.
         "name": "boot-smp4",
         "machine": "virt",
         "extra": ["-smp", "4"],
-        "expect": boot_lines(1),
+        "expect": boot_lines(1) + tick_lines(),
         "expect_once": [BANNER],
+    },
+    {
+        # A deliberate data abort must produce a decoded register dump and a
+        # panic, so here the panic is expected rather than forbidden.
+        "name": "data-abort",
+        "machine": "virt",
+        "extra": test_flags(TESTF_DATA_ABORT),
+        "expect": boot_lines(1) + [
+            "[test] reading an invalid address on purpose",
+            "*** Unhandled exception: Synchronous (EL1h) ***",
+            "EC=0x25 (data abort, same EL)",
+            "FSC=0x00 (address size fault, level 0), read",
+            "FAR_EL1  = 0xffff000000000000",
+            "SPSR_EL1 = ",
+            "x30 = ",
+            "PANIC: unhandled synchronous exception",
+        ],
+        "forbidden": ["[timer] 100 ticks"],
     },
 ]
 
-# Any of these in the output fails the case immediately.
+# Any of these in the output fails the case immediately, unless the case
+# gives its own "forbidden" list.
 FORBIDDEN = ["PANIC", "Unhandled exception"]
 
 
@@ -117,7 +159,7 @@ def run_case(args, case):
             # never checked half-way through.
             *lines, pending = pending.split("\n")
             for line in lines:
-                for bad in FORBIDDEN:
+                for bad in case.get("forbidden", FORBIDDEN):
                     if bad in line:
                         result = (False, "forbidden output: %r" % line)
                 if result is None and expect and expect[0] in line:
