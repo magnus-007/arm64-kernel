@@ -77,7 +77,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         dtb = os.path.join(tmp, "virt.dtb")
         subprocess.run([args.qemu, "-M", "virt,dumpdtb=" + dtb,
-                        "-cpu", "cortex-a72", "-m", "128M", "-nographic"],
+                        "-cpu", "cortex-a72", "-m", "128M", "-nographic", "-nic", "none"],
                        check=True, timeout=10, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL)
         dts = subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", dtb],

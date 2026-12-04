@@ -69,7 +69,7 @@ USER_LDFLAGS := -nostdlib -static -no-pie -T user/user.ld -Wl,--build-id=none \
                 -Wl,-z,max-page-size=4096 -Wl,-s
 
 QEMU_MACHINE ?= virt
-QEMU_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a72 -m 128M -nographic -kernel $(KERNEL)
+QEMU_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a72 -m 128M -nographic -nic none -kernel $(KERNEL)
 
 .PHONY: all run run-el2 test debug gdb check-platform disasm clean
 

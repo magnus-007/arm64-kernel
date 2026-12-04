@@ -52,7 +52,7 @@ make check-platform   # compare platform.h with QEMU's device tree
 The run target is equivalent to:
 
 ```sh
-qemu-system-aarch64 -M virt -cpu cortex-a72 -m 128M -nographic -kernel build/kernel.elf
+qemu-system-aarch64 -M virt -cpu cortex-a72 -m 128M -nographic -nic none -kernel build/kernel.elf
 ```
 
 ## Sample output

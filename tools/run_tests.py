@@ -162,6 +162,7 @@ def qemu_command(args, case):
         "-cpu", "cortex-a72",
         "-m", "128M",
         "-nographic",
+        "-nic", "none",     # no NIC: avoids needing its boot ROM
         "-kernel", args.kernel,
     ]
     cmd += case.get("extra", [])
