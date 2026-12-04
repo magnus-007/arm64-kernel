@@ -11,7 +11,7 @@
 #include <kernel/types.h>
 
 #define MAX_THREADS     16
-#define KSTACK_SIZE     (16 * 1024)
+#define KSTACK_SIZE     (16 * 1024)     /* 4 pages */
 
 enum thread_state {
         T_UNUSED,       /* free slot */

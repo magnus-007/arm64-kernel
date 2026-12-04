@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-BANNER = "arm64-kernel v0.3"
+BANNER = "arm64-kernel v0.4"
 
 
 def boot_lines(entry_el):
@@ -34,6 +34,8 @@ def boot_lines(entry_el):
         '[test] ksnprintf: "truncate-me-123" len=17',
         "[trap] exception vectors installed at 0x",
         "[test] brk round trip: x0-x30 preserved, handler result returned in x0",
+        "[mmu] on: 39-bit VA, 4 KiB pages; kernel text R-X 0x40080000-",
+        "[mem] page allocator: ",
         "[gic] GICv2 at 0x8000000/0x8010000",
     ]
 
@@ -50,6 +52,11 @@ def milestone_lines():
         "[sched] preemption OK: 3 busy threads finished without yielding",
         "[sched] sleep/join OK: woke in order 20 40 60 ms",
         "[boot] milestone 3 OK",
+        # 4: memory
+        "[mem] page allocator OK",
+        "[mem] address spaces OK: VA 0x80000000 reads 0xaaaa0000aaaa0000 "
+        "in one space and 0xbbbb0000bbbb0000 in the other",
+        "[boot] milestone 4 OK",
     ]
 
 
@@ -93,13 +100,14 @@ CASES = [
             "[test] reading an invalid address on purpose",
             "*** Unhandled exception: Synchronous (EL1h) ***",
             "EC=0x25 (data abort, same EL)",
-            "FSC=0x00 (address size fault, level 0), read",
-            "FAR_EL1  = 0xffff000000000000",
+            "FSC=0x06 (translation fault, level 2), read",
+            "FAR_EL1  = 0x0000000000000010",
             "SPSR_EL1 = ",
             "x30 = ",
             "PANIC: unhandled synchronous exception",
         ],
-        "forbidden": ["[timer] 100 ticks"],
+        # The fault comes before threads start; nothing after it may run.
+        "forbidden": ["[boot] milestone 2 OK"],
     },
 ]
 

@@ -66,6 +66,12 @@ unsigned arch_test_flags(void)
 
 noreturn void arch_test_fault(void)
 {
-        (void)*(volatile u64 *)INVALID_ADDR;    /* data abort */
+        u64 val;
+
+        /* In assembly: C compilers may turn a constant near-NULL load into
+         * a trap instruction instead of a real access. */
+        __asm__ __volatile__("ldr %0, [%1]" : "=r"(val)
+                             : "r"((uintptr_t)TEST_FAULT_ADDR) : "memory");
+        (void)val;
         arch_halt();                            /* not reached */
 }

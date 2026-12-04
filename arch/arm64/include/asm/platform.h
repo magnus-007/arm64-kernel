@@ -30,8 +30,8 @@
 #define TEST_FLAGS_ADDR     RAM_BASE
 #define TEST_FLAGS_MAGIC    0x7e57
 
-/* An address above the CPU's 44-bit physical address range: with the MMU
- * off, touching it raises an address size fault (data abort, DFSC 0). */
-#define INVALID_ADDR        0xffff000000000000
+/* A near-NULL address for the deliberate-fault test: page 0 is never
+ * mapped, so reading it raises a translation fault. */
+#define TEST_FAULT_ADDR     0x10
 
 #endif /* ASM_PLATFORM_H */

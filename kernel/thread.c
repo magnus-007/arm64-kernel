@@ -1,7 +1,7 @@
 /*
  * thread.c — kernel threads and a preemptive round-robin scheduler.
  *
- * Threads live in a fixed table. Slot 0 is the idle thread: the boot
+ * Threads live in a fixed table; kernel stacks come from the page allocator. Slot 0 is the idle thread: the boot
  * context that called sched_init(), running on the boot stack. It runs
  * only when nothing else is runnable.
  *
@@ -15,6 +15,7 @@
  */
 #include <kernel/arch.h>
 #include <kernel/clock.h>
+#include <kernel/page.h>
 #include <kernel/panic.h>
 #include <kernel/string.h>
 #include <kernel/thread.h>
@@ -22,7 +23,6 @@
 #define STACK_CANARY    0x57ac4ca4a2157ac4ull   /* bottom word of each stack */
 
 static struct thread threads[MAX_THREADS];
-static u8 stacks[MAX_THREADS][KSTACK_SIZE] __aligned(16);
 static struct thread *current;
 static int next_tid;
 static volatile bool need_resched;
@@ -121,15 +121,17 @@ struct thread *thread_alloc(const char *name, void (*fn)(void *), void *arg)
                         break;
                 }
         }
-        if (t) {
-                unsigned slot = (unsigned)(t - threads);
+        u8 *stack = t ? page_alloc_n(KSTACK_SIZE / PAGE_SIZE) : NULL;
 
+        if (!stack) {
+                t = NULL;
+        } else {
                 memset(t, 0, sizeof(*t));
                 t->state = T_NEW;
                 t->tid = next_tid++;
                 for (int i = 0; i < (int)sizeof(t->name) - 1 && name[i]; i++)
                         t->name[i] = name[i];
-                t->kstack = stacks[slot];
+                t->kstack = stack;
                 *(u64 *)t->kstack = STACK_CANARY;
                 t->sp = arch_thread_init_stack(
                         (uintptr_t)(t->kstack + KSTACK_SIZE), fn, arg);
@@ -201,7 +203,8 @@ int thread_join(struct thread *t)
                 schedule();             /* thread_exit() wakes us */
         }
         int status = t->exit_status;
-        t->state = T_UNUSED;            /* its stack is free: it's not running */
+        page_free_n(t->kstack, KSTACK_SIZE / PAGE_SIZE);  /* safe: never runs again */
+        t->state = T_UNUSED;
         arch_irq_restore(flags);
         return status;
 }

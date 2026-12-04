@@ -157,9 +157,11 @@ checks the save, the restore, the return address and the
 Anything unexpected prints the vector name, `ESR_EL1` with its exception
 class decoded, the fault status code for aborts, `ELR`, `FAR`, `SPSR` (mode
 and DAIF) and all 31 registers, then panics. The `data-abort` test triggers
-this on purpose by reading `0xffff_0000_0000_0000`. With the MMU off that
-address is beyond the 44-bit physical address range, so it raises an address
-size fault without needing page tables. The test runner turns this on by
+this on purpose by reading address `0x10`, a typical near-NULL pointer bug.
+Page 0 is never mapped (milestone 4), so this is a level-2 translation
+fault. The load is written in inline assembly, because GCC may compile a
+constant near-NULL dereference into a trap instruction instead of a load.
+The test runner turns this on by
 writing a magic word plus flags to the base of RAM with QEMU's
 `-device loader`. On a normal boot that word is zero.
 
@@ -243,6 +245,78 @@ zombie never runs again, so nothing is using its stack. Each thread has a
 16 KiB stack from a static array. The bottom word is a canary that is
 checked at every switch, so an overflow panics with the thread's name instead
 of silently corrupting a neighbour.
+
+## Milestone 4: memory
+
+### Page allocator
+
+A bitmap with one bit per 4 KiB page, covering RAM from the end of the
+kernel image to the top of RAM, about 32,600 pages. A bitmap rather than a
+free list because thread stacks need 4 contiguous pages, and a bitmap makes
+contiguous runs and double-free detection trivial. Allocation is first-fit
+and O(pages). That's fine at this size, and the whole map is 4 KiB. Pages
+are zeroed on allocation, so a new process can never see an old one's data.
+
+### Page tables
+
+4 KiB granule and 39-bit virtual addresses (`T0SZ = 25`). That gives three
+levels (L1 1 GiB, L2 2 MiB, L3 4 KiB) and no L0 table to manage. The kernel
+is **identity-mapped** (VA = PA), so turning the MMU on needs no jump and no
+relocation:
+
+| Range | Mapping | Type | Permissions |
+|---|---|---|---|
+| `0x0800_0000` | 2 MiB block | Device-nGnRE | GIC, RW, never executable |
+| `0x0900_0000` | 2 MiB block | Device-nGnRE | UART, RW, never executable |
+| first 2 MiB of RAM | 4 KiB pages | Normal WB | text R-X, rodata R--, rest RW- |
+| rest of RAM | 2 MiB blocks | Normal WB | RW-, never executable |
+
+Everything else, including page 0, is unmapped, so a NULL dereference
+faults. `SCTLR_EL1.WXN` makes the hardware enforce W^X as well: any writable
+page is non-executable whatever its descriptor says. Alignment checking of
+`sp` (`SA`, `SA0`) is turned on too. The kernel image must fit inside its
+2 MiB L3 table, and boot panics if it doesn't.
+
+The tables are written with the caches off, then cleaned and invalidated
+with `dc civac` before the MMU goes on, so the table walker sees what was
+written. QEMU doesn't model caches, but real hardware would need this.
+
+### Address spaces
+
+**The kernel lives in every address space, in the low half, through
+TTBR0.** A user address space is a fresh L1 table whose entries 0 and 1
+point to the kernel's own L2 tables, shared and never modified after boot.
+Entry 2 (`0x8000_0000`–`0xbfff_ffff`) is the private user region. Kernel
+mappings are EL1-only, so user code can't touch them. User pages are
+`PXN`, so the kernel never executes user code. Switching processes is one
+`msr ttbr0_el1`, and kernel code keeps running because its mappings are the
+same in every table.
+
+The textbook arm64 layout puts the kernel in the high half through TTBR1.
+That would need a kernel linked at high addresses, boot code that runs before
+the MMU at a different address than it was linked, and a separate
+identity map. That's a lot of subtle code for this kernel's size. The cost
+of the simpler layout is that kernel and user share one 512 GiB space, and
+user code must stay out of the kernel's L1 slots. `arch_as_map()` enforces
+the user range.
+
+**No ASIDs.** Every switch flushes the whole TLB (`tlbi vmalle1`). With a
+10 ms time slice that is negligible, and it removes ASID allocation and
+reuse from the design. Tagging user entries with a per-process ASID would be
+the next step.
+
+The portable interface (`arch_as_create/map/translate/switch/destroy`) takes
+`VM_READ/WRITE/EXEC/USER` flags and never exposes descriptor formats.
+`arch_as_map()` refuses writable+executable user pages. `arch_as_destroy()`
+frees the private tables and every mapped page. The self-test checks there
+are no leaks by comparing free-page counts.
+
+### Kernel stacks
+
+Thread stacks (16 KiB) now come from the page allocator and are freed by
+`thread_join()`. There are no guard pages, because RAM is mapped with 2 MiB
+blocks. The canary check from milestone 3 catches overflows at the next
+context switch.
 
 ## Architecture boundary
 

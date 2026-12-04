@@ -8,6 +8,7 @@
 #include <kernel/arch.h>
 #include <kernel/clock.h>
 #include <kernel/kprintf.h>
+#include <kernel/page.h>
 #include <kernel/panic.h>
 #include <kernel/selftest.h>
 #include <kernel/thread.h>
@@ -15,7 +16,7 @@
 static const char banner[] =
         "\n"
         "========================================\n"
-        "  arm64-kernel v0.3 (AArch64, QEMU virt)\n"
+        "  arm64-kernel v0.4 (AArch64, QEMU virt)\n"
         "========================================\n";
 
 /*
@@ -42,6 +43,8 @@ static void init_main(void *arg)
         kprintf("[boot] milestone 2 OK\n");
         selftest_threads();
         kprintf("[boot] milestone 3 OK\n");
+        selftest_memory();
+        kprintf("[boot] milestone 4 OK\n");
 }
 
 noreturn void kernel_main(void)
@@ -54,6 +57,9 @@ noreturn void kernel_main(void)
         arch_trap_init();
         if (arch_selftest() != 0)
                 panic("exception self-test failed");
+
+        arch_mmu_init();
+        page_init();
 
         arch_irq_init();
         arch_timer_init(CLOCK_HZ);

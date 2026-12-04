@@ -7,6 +7,7 @@
 #include <kernel/arch.h>
 #include <kernel/clock.h>
 #include <kernel/kprintf.h>
+#include <kernel/page.h>
 #include <kernel/panic.h>
 #include <kernel/selftest.h>
 #include <kernel/thread.h>
@@ -112,4 +113,87 @@ void selftest_threads(void)
 {
         test_preemption();
         test_sleep_join();
+}
+
+/* ---- Milestone 4: memory ---- */
+
+static void test_page_alloc(void)
+{
+        size_t before = page_free_count();
+        u8 *a = page_alloc(), *b = page_alloc(), *run = page_alloc_n(4);
+
+        if (!a || !b || !run || a == b)
+                panic("page_alloc failed");
+        if ((uintptr_t)a % PAGE_SIZE || (uintptr_t)run % PAGE_SIZE)
+                panic("page_alloc returned an unaligned page");
+        for (size_t i = 0; i < 4 * PAGE_SIZE; i++)
+                if (run[i])
+                        panic("page_alloc returned a dirty page");
+        if (page_free_count() != before - 6)
+                panic("free count is wrong after allocating");
+        page_free(a);
+        page_free(b);
+        page_free_n(run, 4);
+        if (page_free_count() != before)
+                panic("free count not restored");
+        kprintf("[mem] page allocator OK: single and contiguous pages, "
+                "zeroed, all freed\n");
+}
+
+/*
+ * Two address spaces map the same user virtual address to different
+ * physical pages. Switching TTBR0 must change what that address reads.
+ */
+static void test_address_spaces(void)
+{
+        size_t before = page_free_count();
+        struct arch_as *as[2] = { arch_as_create(), arch_as_create() };
+        static const u64 magic[2] = { 0xaaaa0000aaaa0000ull, 0xbbbb0000bbbb0000ull };
+        const uintptr_t va = ARCH_USER_BASE;
+
+        for (int i = 0; i < 2; i++) {
+                u64 *page = page_alloc();
+                uintptr_t pa;
+
+                if (!as[i] || !page)
+                        panic("out of memory");
+                *page = magic[i];
+                if (arch_as_map(as[i], va, (uintptr_t)page,
+                                VM_READ | VM_WRITE | VM_USER) != 0)
+                        panic("arch_as_map failed");
+                if (!arch_as_translate(as[i], va, VM_READ, &pa) ||
+                    pa != (uintptr_t)page)
+                        panic("arch_as_translate disagrees with the mapping");
+        }
+        if (arch_as_map(as[0], va, 0, VM_READ | VM_USER) == 0)
+                panic("arch_as_map allowed a double mapping");
+
+        /* This thread isn't registered as owning either space, so stay on
+         * the CPU while one is active. */
+        unsigned long flags = arch_irq_save();
+        u64 seen[2];
+        for (int i = 0; i < 2; i++) {
+                arch_as_switch(as[i]);
+                seen[i] = *(volatile u64 *)va;
+        }
+        arch_as_switch(NULL);
+        arch_irq_restore(flags);
+
+        if (seen[0] != magic[0] || seen[1] != magic[1])
+                panic("address spaces are not separate: read %lx, %lx",
+                      (unsigned long)seen[0], (unsigned long)seen[1]);
+        arch_as_destroy(as[0]);
+        arch_as_destroy(as[1]);
+        if (page_free_count() != before)
+                panic("address space teardown leaked %ld pages",
+                      (long)(before - page_free_count()));
+        kprintf("[mem] address spaces OK: VA %p reads 0x%lx in one space and "
+                "0x%lx in the other\n", (void *)va,
+                (unsigned long)seen[0], (unsigned long)seen[1]);
+}
+
+void selftest_memory(void)
+{
+        test_page_alloc();
+        test_address_spaces();
 }

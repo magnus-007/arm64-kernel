@@ -41,6 +41,36 @@ uintptr_t arch_thread_init_stack(uintptr_t stack_top,
  * then resume the thread whose saved sp is next_sp. Call with IRQs masked. */
 void arch_context_switch(uintptr_t *save_sp, uintptr_t next_sp);
 
+/* ---- Memory ---- */
+#define PAGE_SIZE       4096
+
+void arch_mmu_init(void);               /* kernel page tables, MMU + caches on */
+/* The physical range the page allocator may hand out (page aligned). */
+void arch_free_memory(uintptr_t *start, uintptr_t *end);
+
+/* User address spaces. Every space also contains the kernel's mappings
+ * (EL1-only), so kernel code keeps running across arch_as_switch(). User
+ * mappings must lie in [ARCH_USER_BASE, ARCH_USER_TOP). */
+#define ARCH_USER_BASE  0x80000000ul
+#define ARCH_USER_TOP   0xc0000000ul
+
+#define VM_READ         (1u << 0)
+#define VM_WRITE        (1u << 1)
+#define VM_EXEC         (1u << 2)
+#define VM_USER         (1u << 3)
+
+struct arch_as;                         /* opaque */
+struct arch_as *arch_as_create(void);   /* NULL if out of memory */
+/* Map one page; the space takes ownership of the physical page and frees
+ * it in arch_as_destroy(). Returns 0, or -1 (bad range, already mapped,
+ * out of memory). */
+int  arch_as_map(struct arch_as *as, uintptr_t va, uintptr_t pa, unsigned flags);
+/* Translate a user VA if it is mapped with at least the access in need. */
+bool arch_as_translate(struct arch_as *as, uintptr_t va, unsigned need,
+                       uintptr_t *pa);
+void arch_as_switch(struct arch_as *as); /* NULL: kernel mappings only */
+void arch_as_destroy(struct arch_as *as); /* must not be the active space */
+
 /* ---- Timer ---- */
 void arch_timer_init(unsigned hz);      /* call clock_tick() hz times a second */
 u64  arch_uptime_ms(void);              /* milliseconds since arch_timer_init */

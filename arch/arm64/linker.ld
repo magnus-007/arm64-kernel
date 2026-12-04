@@ -31,11 +31,14 @@ SECTIONS
         } :text
 
         . = ALIGN(4096);
+        __text_end = .;
         .rodata : {
+                __rodata_start = .;
                 *(.rodata .rodata.*)
         } :rodata
 
         . = ALIGN(4096);
+        __rodata_end = .;
         .data : {
                 *(.data .data.*)
         } :data
@@ -54,7 +57,8 @@ SECTIONS
                 __stack_top = .;
         } :data
 
-        __kernel_end = .;
+        . = ALIGN(4096);
+        __kernel_end = .;               /* free memory starts here */
 
         /DISCARD/ : {
                 *(.comment)
